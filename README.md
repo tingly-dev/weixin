@@ -113,6 +113,43 @@ func main() {
 }
 ```
 
+### WeChat QR login and the phone PIN
+
+The WeChat side follows `@tencent-weixin/openclaw-weixin` 2.4.10 (reported as
+`channel_version`), plus the wire-compatible login parts of 3.0.0-beta-1.
+WeChat is starting to require the digits shown on the scanner's phone before a
+bind completes, so a login UI must be able to collect them:
+
+```go
+bot, _ := wechat.NewWechatBot(
+    // Optional: ask for the PIN inline. Without it, LoginWithQrWait returns
+    // NeedVerifyCode and you call bot.SubmitVerifyCode, then wait again.
+    wechat.WithVerifyCodeProvider(func(ctx context.Context, retry bool) (string, error) {
+        return askUser(retry)
+    }),
+    // Optional: force the PIN check to test the UI (verify_pin=1).
+    wechat.WithVerifyPin(true),
+)
+
+start, _ := bot.LoginWithQrStart(ctx, "default")
+qrID := start.QrCodeID
+for {
+    res, err := bot.LoginWithQrWait(ctx, "default", qrID)
+    if err != nil || res.Success {
+        break // res.AlreadyConnected: bot already bound here
+    }
+    if res.QrCodeID == "" {
+        break // failed: res.Error
+    }
+    qrID = res.QrCodeID // expired: show res.QrCodeURL and keep waiting
+}
+```
+
+`LoginWithQrStart` sends the ten most recent local bot tokens so the server can
+answer `binded_redirect`; `LoginWithQrWait` follows `scaned_but_redirect`
+(IDC redirect) and treats network or gateway errors while polling as `wait`.
+The real-name ("bind someone else's bot") flow of 3.0.0-beta is not ported.
+
 ## Architecture
 
 The SDK uses an adapter pattern to provide a unified interface across different WeChat protocols:

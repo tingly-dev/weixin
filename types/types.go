@@ -317,6 +317,20 @@ type QrCodeWaitResult struct {
 	// treat it the same as Success for lifecycle purposes.
 	// (since openclaw-weixin v2.4.3)
 	AlreadyConnected bool `json:"alreadyConnected,omitempty"`
+
+	// NeedVerifyCode is true when the server asks for the digits shown on
+	// the scanner's phone and no VerifyCodeProvider is configured. The login
+	// session stays open: pass the digits to SubmitVerifyCode and call
+	// LoginWithQrWait again with the same QR code ID. VerifyCodeRetry is true
+	// when the previously submitted code was rejected.
+	NeedVerifyCode  bool `json:"needVerifyCode,omitempty"`
+	VerifyCodeRetry bool `json:"verifyCodeRetry,omitempty"`
+
+	// QrCodeID and QrCodeURL are set when the QR code expired (or PIN entry
+	// was blocked) and a new one was fetched: show the new code and call
+	// LoginWithQrWait again with the new QrCodeID.
+	QrCodeID  string `json:"qrcodeId,omitempty"`
+	QrCodeURL string `json:"qrcodeUrl,omitempty"`
 }
 
 // UploadURLRequest contains parameters for getting an upload URL.

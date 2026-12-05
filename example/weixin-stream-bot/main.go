@@ -9,6 +9,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"log"
@@ -48,7 +49,10 @@ func main() {
 	log.Println(strings.Repeat("=", 60))
 
 	// Create bot with pwd as data directory (BaseURL and BotType use defaults)
-	bot, err := wechat.NewWechatBot(wechat.WithDataDir("."))
+	bot, err := wechat.NewWechatBot(
+		wechat.WithDataDir("."),
+		wechat.WithVerifyCodeProvider(readVerifyCode),
+	)
 	if err != nil {
 		log.Fatalf("Failed to create bot: %v", err)
 	}
@@ -127,14 +131,25 @@ func qrLogin(bot *wechat.WechatBot) (string, error) {
 		log.Println("")
 	}
 
-	// Step 2: Wait for confirmation
+	// Step 2: Wait for confirmation, showing a new QR code if the old one expired
 	log.Println("Waiting for scan and confirmation...")
-	waitResult, err := bot.LoginWithQrWait(ctx, accountID, qrResult.QrCodeID)
-	if err != nil {
-		return "", fmt.Errorf("QR login: %w", err)
-	}
-	if !waitResult.Success {
-		return "", fmt.Errorf("QR login failed: %s", waitResult.Error)
+	qrID := qrResult.QrCodeID
+	for {
+		waitResult, err := bot.LoginWithQrWait(ctx, accountID, qrID)
+		if err != nil {
+			return "", fmt.Errorf("QR login: %w", err)
+		}
+		if waitResult.Success {
+			break
+		}
+		if waitResult.QrCodeID == "" {
+			return "", fmt.Errorf("QR login failed: %s", waitResult.Error)
+		}
+		log.Printf("%s:\n", waitResult.Error)
+		if err := api.DisplayQRCodeInTerminal(waitResult.QrCodeURL, false); err != nil {
+			log.Printf("QR data: %s\n", waitResult.QrCodeURL)
+		}
+		qrID = waitResult.QrCodeID
 	}
 
 	log.Printf("Login successful! Account: %s\n", accountID)
@@ -250,4 +265,16 @@ func handleMessage(ctx context.Context, bot *wechat.WechatBot, msg *types.Messag
 	}
 
 	log.Printf("Stream complete to %s\n", msg.SenderID)
+}
+
+// readVerifyCode asks for the digits WeChat shows on the phone when the
+// server requires a PIN to finish binding.
+func readVerifyCode(_ context.Context, retry bool) (string, error) {
+	if retry {
+		fmt.Print("Code did not match, enter the digits shown on the phone again: ")
+	} else {
+		fmt.Print("Enter the digits shown on the phone to continue: ")
+	}
+	code, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	return strings.TrimSpace(code), err
 }

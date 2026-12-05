@@ -1,7 +1,10 @@
 // Package api provides WeChat API implementations and types.
 package api
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // LosslessID is a message/server ID that may arrive either as a JSON number
 // (uint64, e.g. 7507094999942111240) or as a JSON string (e.g.
@@ -344,6 +347,29 @@ type QRCodeRequest struct {
 	BotType string `json:"bot_type,omitempty"` // Default: "3"
 }
 
+// QRCodeRequestBody is the JSON body POSTed to get_bot_qrcode.
+//
+// LocalTokenList carries the most recent local bot tokens (up to 10) so the
+// server can recognize an already-bound bot and answer binded_redirect
+// instead of issuing a duplicate session (since openclaw-weixin v2.3.1).
+type QRCodeRequestBody struct {
+	LocalTokenList []string `json:"local_token_list"`
+	// BotSpamBusinessData is base64(JSON) of plugin business fields; today
+	// only {"verify_pin":1}, which asks the server to require the phone PIN
+	// (openclaw-weixin v3.0.0-beta). Omitted by default.
+	BotSpamBusinessData string `json:"bot_spam_business_data,omitempty"`
+}
+
+// QRCodeOptions are the optional inputs of GetBotQRCodeWithOptions.
+type QRCodeOptions struct {
+	// LocalTokenList is sent as local_token_list; nil is sent as [].
+	LocalTokenList []string
+	// VerifyPin forces the phone-PIN check at bind time by sending
+	// bot_spam_business_data = base64({"verify_pin":1}). Whether the check
+	// actually happens is decided by the server.
+	VerifyPin bool
+}
+
 // QRCodeResponse represents the get_bot_qrcode response.
 type QRCodeResponse struct {
 	Qrcode           string `json:"qrcode,omitempty"`
@@ -369,6 +395,9 @@ type QRStatusResponse struct {
 	IlinkBotID  string `json:"ilink_bot_id,omitempty"`
 	BaseURL     string `json:"baseurl,omitempty"`
 	IlinkUserID string `json:"ilink_user_id,omitempty"`
+	// RedirectHost is the host to continue polling on when Status is
+	// scaned_but_redirect (IDC redirect).
+	RedirectHost string `json:"redirect_host,omitempty"`
 }
 
 // QR status values returned by get_qrcode_status.
@@ -384,4 +413,21 @@ const (
 	// QRStatusBindedRedirect: the scanned bot is already bound to this host;
 	// treated as a successful no-op (since openclaw-weixin v2.4.3).
 	QRStatusBindedRedirect = "binded_redirect"
+	// QRStatusScannedButRedirect: scanned, keep polling on https://<redirect_host>.
+	QRStatusScannedButRedirect = "scaned_but_redirect"
+	// QRStatusNeedVerifyCode: the server wants the digits shown on the
+	// scanner's phone; resend get_qrcode_status with verify_code.
+	QRStatusNeedVerifyCode = "need_verifycode"
+	// QRStatusConfirmedButNeedVerifyCode: confirmed on the phone, but the PIN
+	// is still required (openclaw-weixin v3.0.0-beta).
+	QRStatusConfirmedButNeedVerifyCode = "confirmed_but_need_verifycode"
+	// QRStatusVerifyCodeBlocked: too many wrong PINs; a new QR code is needed.
+	QRStatusVerifyCodeBlocked = "verify_code_blocked"
 )
+
+// QRStatusNeedsVerifyCode reports whether a get_qrcode_status status asks for
+// the phone PIN. Upstream matches any status containing "need_verifycode", so
+// new variants are handled without a client update.
+func QRStatusNeedsVerifyCode(status string) bool {
+	return strings.Contains(status, QRStatusNeedVerifyCode)
+}

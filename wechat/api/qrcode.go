@@ -2,21 +2,38 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
-// GetBotQRCode fetches a QR code for login.
+// verifyPinBusinessData is base64({"verify_pin":1}), the bot_spam_business_data
+// value that forces the phone-PIN check (openclaw-weixin v3.0.0-beta).
+var verifyPinBusinessData = base64.StdEncoding.EncodeToString([]byte(`{"verify_pin":1}`))
+
+// GetBotQRCode fetches a QR code for login without local tokens.
 func (c *Client) GetBotQRCode(ctx context.Context, botType string) (*QRCodeResponse, error) {
+	return c.GetBotQRCodeWithOptions(ctx, botType, QRCodeOptions{})
+}
+
+// GetBotQRCodeWithOptions fetches a QR code for login.
+//
+// Mirrors openclaw-weixin fetchQRCode: POST ilink/bot/get_bot_qrcode?bot_type=
+// with a JSON body carrying local_token_list (and, when VerifyPin is set,
+// bot_spam_business_data). No Authorization header is sent.
+func (c *Client) GetBotQRCodeWithOptions(ctx context.Context, botType string, opts QRCodeOptions) (*QRCodeResponse, error) {
 	if botType == "" {
 		botType = "3" // Default bot type
 	}
 
-	// Build URL with query params (GET request)
 	u, err := url.Parse(c.baseURL + "/ilink/bot/get_bot_qrcode")
 	if err != nil {
 		return nil, fmt.Errorf("parse URL: %w", err)
@@ -25,108 +42,110 @@ func (c *Client) GetBotQRCode(ctx context.Context, botType string) (*QRCodeRespo
 	query.Set("bot_type", botType)
 	u.RawQuery = query.Encode()
 
-	fmt.Printf("GetBotQRCode URL: %s\n", u.String())
+	body := QRCodeRequestBody{LocalTokenList: opts.LocalTokenList}
+	if body.LocalTokenList == nil {
+		body.LocalTokenList = []string{}
+	}
+	if opts.VerifyPin {
+		body.BotSpamBusinessData = verifyPinBusinessData
+	}
+	reqData, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("marshal request: %w", err)
+	}
 
-	// Create request
-	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, "POST", u.String(), bytes.NewReader(reqData))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
-
-	// Set headers (no Authorization for QR code request)
-	headers := c.buildHeaders([]byte{})
-	for k, v := range headers {
-		// Skip Authorization header for QR code login
+	for k, v := range c.buildHeaders(reqData) {
 		if k == "Authorization" {
 			continue
 		}
 		req.Header.Set(k, v)
-		fmt.Printf("Header: %s = %s\n", k, v)
 	}
 
-	// Send request
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("send request: %w", err)
 	}
 	defer resp.Body.Close()
 
-	// Read response
-	body, err := io.ReadAll(resp.Body)
+	respData, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
-
-	// Log response for debugging
-	fmt.Printf("GetBotQRCode response: %s\n", string(body))
-
-	// Check status code
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error: %d %s: %s", resp.StatusCode, resp.Status, string(body))
+		return nil, fmt.Errorf("API error: %d %s: %s", resp.StatusCode, resp.Status, string(respData))
 	}
 
-	// Unmarshal response
 	var result QRCodeResponse
-	if err := json.Unmarshal(body, &result); err != nil {
+	if err := json.Unmarshal(respData, &result); err != nil {
 		return nil, fmt.Errorf("unmarshal response: %w", err)
 	}
-
 	return &result, nil
 }
 
-// GetQRStatus polls the QR code status.
+// GetQRStatus long-polls the QR code status.
 func (c *Client) GetQRStatus(ctx context.Context, qrcode string) (*QRStatusResponse, error) {
-	// Build URL with query params
+	return c.GetQRStatusWithVerifyCode(ctx, qrcode, "")
+}
+
+// GetQRStatusWithVerifyCode long-polls the QR code status, submitting the
+// phone PIN as verify_code when it is not empty.
+//
+// Mirrors openclaw-weixin pollQRStatus: a client-side timeout, a network
+// failure or a gateway error (e.g. Cloudflare 524) is reported as "wait" so
+// the caller keeps polling. Only a cancelled or expired ctx is an error.
+func (c *Client) GetQRStatusWithVerifyCode(ctx context.Context, qrcode, verifyCode string) (*QRStatusResponse, error) {
 	u, err := url.Parse(c.baseURL + "/ilink/bot/get_qrcode_status")
 	if err != nil {
 		return nil, fmt.Errorf("parse URL: %w", err)
 	}
 	query := u.Query()
 	query.Set("qrcode", qrcode)
+	if verifyCode != "" {
+		query.Set("verify_code", verifyCode)
+	}
 	u.RawQuery = query.Encode()
 
-	// Create request with longer timeout for long-poll
-	client := &http.Client{Timeout: DefaultLongPollTimeout}
-	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+	pollCtx, cancel := context.WithTimeout(ctx, DefaultLongPollTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pollCtx, "GET", u.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
-
-	// Set headers
-	headers := c.buildHeaders([]byte{})
-	for k, v := range headers {
+	for k, v := range c.buildCommonHeaders() {
 		req.Header.Set(k, v)
 	}
-	// Add required header for QR status polling
-	req.Header.Set("iLink-App-ClientVersion", "1")
 
-	// Send request
-	resp, err := client.Do(req)
-	if err != nil {
-		// Timeout is normal, return "wait" status
-		if ctx.Err() == context.DeadlineExceeded {
-			return &QRStatusResponse{Status: QRStatusWait}, nil
+	wait := func(reason error) (*QRStatusResponse, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("send request: %w", err)
+		if !errors.Is(reason, context.DeadlineExceeded) {
+			log.Printf("[weixin] pollQRStatus: network/gateway error, will retry: %v", reason)
+		}
+		return &QRStatusResponse{Status: QRStatusWait}, nil
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return wait(err)
 	}
 	defer resp.Body.Close()
 
-	// Read response
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
+		return wait(err)
 	}
-
-	// Check status code
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error: %d %s: %s", resp.StatusCode, resp.Status, string(body))
+		return wait(fmt.Errorf("API error: %d %s: %s", resp.StatusCode, resp.Status, strings.TrimSpace(string(body))))
 	}
 
-	// Unmarshal response
 	var result QRStatusResponse
 	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("unmarshal response: %w", err)
+		return wait(fmt.Errorf("unmarshal response: %w", err))
 	}
-
 	return &result, nil
 }

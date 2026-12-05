@@ -23,7 +23,7 @@ const (
 	DefaultConfigTimeout = 10 * time.Second
 	// SDKVersion is the version reported in iLink-App-ClientVersion header
 	// and in BaseInfo.channel_version. Encoded as 0x00MMNNPP uint32.
-	SDKVersion = "2.4.2"
+	SDKVersion = "2.4.10"
 	// DefaultBotAgent is the BaseInfo.bot_agent fallback when none is set.
 	// Mirrors the implicit "no UA" fallback for HTTP User-Agent.
 	DefaultBotAgent = "OpenClaw"
@@ -61,19 +61,25 @@ func (c *Client) buildHeaders(body []byte) map[string]string {
 	uint32Val := uint32(uinBytes[0])<<24 | uint32(uinBytes[1])<<16 | uint32(uinBytes[2])<<8 | uint32(uinBytes[3])
 	uin := base64.StdEncoding.EncodeToString([]byte(strconv.FormatUint(uint64(uint32Val), 10)))
 
-	headers := map[string]string{
-		"Content-Type":            "application/json",
-		"AuthorizationType":       "ilink_bot_token",
-		"X-WECHAT-UIN":            uin,
-		"iLink-App-Id":            ilinkAppID,
-		"iLink-App-ClientVersion": strconv.FormatUint(uint64(buildClientVersion(SDKVersion)), 10),
-	}
+	headers := c.buildCommonHeaders()
+	headers["Content-Type"] = "application/json"
+	headers["AuthorizationType"] = "ilink_bot_token"
+	headers["X-WECHAT-UIN"] = uin
 
 	if c.botToken != "" {
 		headers["Authorization"] = "Bearer " + c.botToken
 	}
 
 	return headers
+}
+
+// buildCommonHeaders returns the headers shared by GET and POST requests.
+// GET requests (QR status polling) send only these.
+func (c *Client) buildCommonHeaders() map[string]string {
+	return map[string]string{
+		"iLink-App-Id":            ilinkAppID,
+		"iLink-App-ClientVersion": strconv.FormatUint(uint64(buildClientVersion(SDKVersion)), 10),
+	}
 }
 
 // buildClientVersion encodes a version string "M.N.P" as uint32 0x00MMNNPP.
@@ -150,6 +156,11 @@ func (c *Client) doRequestWithClient(ctx context.Context, endpoint string, clien
 	}
 
 	if respBody != nil {
+		if len(bytes.TrimSpace(respData)) == 0 {
+			// e.g. sendmessage answering HTTP 200 with no body for an item
+			// type the server does not support (openclaw-weixin #392).
+			return fmt.Errorf("%s: empty response body (HTTP 200); the endpoint or message item type may not be supported by the server", endpoint)
+		}
 		if err := json.Unmarshal(respData, respBody); err != nil {
 			return fmt.Errorf("unmarshal response: %w", err)
 		}

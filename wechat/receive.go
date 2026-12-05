@@ -43,13 +43,19 @@ func (b *WechatBot) GetUpdates(ctx context.Context, syncBuf string) (*types.GetU
 		return nil, fmt.Errorf("get updates: %w", err)
 	}
 
-	// Check for stale bot token
-	if resp.ErrCode == message.StaleTokenErrCode {
+	// Check for stale bot token (upstream checks both errcode and ret)
+	if resp.ErrCode == message.StaleTokenErrCode || resp.Ret == message.StaleTokenErrCode {
 		message.PauseSession(b.account.ID())
 		return &types.GetUpdatesResult{
-			ErrCode: int(resp.ErrCode),
+			ErrCode: message.StaleTokenErrCode,
 			ErrMsg:  resp.ErrMsg,
 		}, nil
+	}
+
+	// Any other API error: do not advance the sync buffer or deliver
+	// messages (mirrors openclaw-weixin monitor isApiError).
+	if resp.Ret != 0 || resp.ErrCode != 0 {
+		return nil, fmt.Errorf("get updates: ret=%d errcode=%d errmsg=%s", resp.Ret, resp.ErrCode, resp.ErrMsg)
 	}
 
 	// Save sync buffer
