@@ -5,7 +5,7 @@ import (
 	"context"
 	"log"
 
-	"github.com/tingly-dev/weixin/types"
+	"github.com/tingly-dev/weixin/v2/types"
 )
 
 // WecomConfig holds WeCom-specific configuration.

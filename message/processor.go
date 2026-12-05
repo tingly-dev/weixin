@@ -5,9 +5,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/tingly-dev/weixin/message/cdn"
-	"github.com/tingly-dev/weixin/storage"
-	"github.com/tingly-dev/weixin/wechat/api"
+	"github.com/tingly-dev/weixin/v2/message/cdn"
+	"github.com/tingly-dev/weixin/v2/storage"
+	"github.com/tingly-dev/weixin/v2/wechat/api"
 )
 
 // MessageProcessor handles the complete message processing pipeline.

@@ -23,8 +23,12 @@ A comprehensive Go SDK for building WeChat and WeCom (Enterprise WeChat) bots vi
 ## Installation
 
 ```bash
-go get github.com/tingly-dev/weixin
+go get github.com/tingly-dev/weixin/v2
 ```
+
+Release tags `v2.X.Y` follow the `@tencent-weixin/openclaw-weixin` version the
+SDK is aligned with (e.g. `v2.4.10`). Releases before the module moved to `/v2`
+are the `v0.x` tags of `github.com/tingly-dev/weixin`.
 
 ## Quick Start
 
@@ -37,8 +41,8 @@ import (
     "context"
     "log"
 
-    "github.com/tingly-dev/weixin/wechat"
-    "github.com/tingly-dev/weixin/types"
+    "github.com/tingly-dev/weixin/v2/wechat"
+    "github.com/tingly-dev/weixin/v2/types"
 )
 
 func main() {
@@ -80,8 +84,8 @@ import (
     "context"
     "log"
 
-    "github.com/tingly-dev/weixin/wecom"
-    "github.com/tingly-dev/weixin/types"
+    "github.com/tingly-dev/weixin/v2/wecom"
+    "github.com/tingly-dev/weixin/v2/types"
 )
 
 func main() {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tingly-dev/weixin/types"
+	"github.com/tingly-dev/weixin/v2/types"
 )
 
 // newLifecycleServer returns an httptest server that counts hits on the

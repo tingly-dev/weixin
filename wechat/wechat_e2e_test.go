@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tingly-dev/weixin/message"
-	"github.com/tingly-dev/weixin/types"
-	"github.com/tingly-dev/weixin/wechat"
-	"github.com/tingly-dev/weixin/wechat/api"
+	"github.com/tingly-dev/weixin/v2/message"
+	"github.com/tingly-dev/weixin/v2/types"
+	"github.com/tingly-dev/weixin/v2/wechat"
+	"github.com/tingly-dev/weixin/v2/wechat/api"
 )
 
 // loadTestAccount loads account from default.json in the project root.

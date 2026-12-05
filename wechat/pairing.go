@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tingly-dev/weixin/types"
-	"github.com/tingly-dev/weixin/wechat/api"
+	"github.com/tingly-dev/weixin/v2/types"
+	"github.com/tingly-dev/weixin/v2/wechat/api"
 )
 
 // activeLogin represents an active QR code login session.
