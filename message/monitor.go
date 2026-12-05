@@ -144,12 +144,30 @@ func (m *Monitor) monitorLoop(ctx context.Context) {
 
 		// Perform long-poll
 		resp, err := m.poll(ctx)
+		if err == nil && (resp.Ret != 0 || resp.ErrCode != 0) {
+			if resp.Ret == StaleTokenErrCode || resp.ErrCode == StaleTokenErrCode {
+				err = errStaleToken
+			} else {
+				err = fmt.Errorf("getUpdates failed: ret=%d errcode=%d errmsg=%s", resp.Ret, resp.ErrCode, resp.ErrMsg)
+			}
+		}
 		if err != nil {
-			m.handleError(err)
-			// Continue loop on error
-			time.Sleep(RetryDelay)
+			if ctx.Err() != nil {
+				return
+			}
+			// Continue loop on error, backing off after repeated failures.
+			delay := m.handleError(err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
 			continue
 		}
+
+		m.mu.Lock()
+		m.consecutiveFail = 0
+		m.mu.Unlock()
 
 		// Update sync buffer
 		if resp.GetUpdatesBuf != "" {
@@ -166,7 +184,6 @@ func (m *Monitor) monitorLoop(ctx context.Context) {
 
 		// Process messages
 		if len(resp.Messages) > 0 {
-			m.consecutiveFail = 0
 			for _, msg := range resp.Messages {
 				if err := m.processMessage(ctx, &msg); err != nil {
 					m.handleError(fmt.Errorf("process message: %w", err))
@@ -206,8 +223,12 @@ func (m *Monitor) processMessage(ctx context.Context, msg *api.WeixinMessage) er
 	return nil
 }
 
-// handleError handles an error from polling or message processing.
-func (m *Monitor) handleError(err error) {
+// errStaleToken marks a getUpdates response carrying StaleTokenErrCode.
+var errStaleToken = fmt.Errorf("ret=%d", StaleTokenErrCode)
+
+// handleError handles an error from polling or message processing and
+// returns how long the loop should wait before the next poll.
+func (m *Monitor) handleError(err error) time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -223,9 +244,10 @@ func (m *Monitor) handleError(err error) {
 
 	// Check for stale token error
 	if isStaleTokenError(err) {
+		// The paused-session check at the top of the loop does the waiting.
 		PauseSession(m.accountID)
 		m.consecutiveFail = 0
-		return
+		return 0
 	}
 
 	// Structured network-error classification for observability
@@ -239,7 +261,9 @@ func (m *Monitor) handleError(err error) {
 	if m.consecutiveFail >= MaxConsecutiveFailures {
 		log.Printf("[weixin] max consecutive failures reached, backing off for %v", BackoffDelay)
 		m.consecutiveFail = 0
+		return BackoffDelay
 	}
+	return RetryDelay
 }
 
 // isStaleTokenError checks if the error indicates the bot token is stale/expired.

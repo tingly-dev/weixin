@@ -24,7 +24,14 @@ type WechatBot struct {
 	store           types.AccountStore
 	botAgent        string
 	lifecycleNotify bool
+	verifyPin       bool
+	verifyCode      VerifyCodeProvider
 }
+
+// VerifyCodeProvider returns the digits shown on the scanner's phone when
+// the server asks for them during QR login. retry is true when the previous
+// code was rejected.
+type VerifyCodeProvider func(ctx context.Context, retry bool) (string, error)
 
 // Option configures a WechatBot.
 type Option func(*botOptions)
@@ -35,8 +42,24 @@ type botOptions struct {
 	dataDir         string
 	botAgent        string
 	lifecycleNotify bool
+	verifyPin       bool
+	verifyCode      VerifyCodeProvider
 	store           types.AccountStore
 	account         *types.WeChatAccount
+}
+
+// WithVerifyPin asks the server to require the phone PIN when binding
+// (bot_spam_business_data verify_pin=1, openclaw-weixin v3.0.0-beta). Use it
+// to test a PIN-capable login UI; the server decides whether the check runs.
+func WithVerifyPin(enabled bool) Option {
+	return func(o *botOptions) { o.verifyPin = enabled }
+}
+
+// WithVerifyCodeProvider sets the callback LoginWithQrWait uses when the
+// server asks for the phone PIN. Without it, LoginWithQrWait returns
+// NeedVerifyCode and the caller submits the code via SubmitVerifyCode.
+func WithVerifyCodeProvider(p VerifyCodeProvider) Option {
+	return func(o *botOptions) { o.verifyCode = p }
 }
 
 // WithBaseURL overrides the default API base URL.
@@ -115,6 +138,8 @@ func NewWechatBot(opts ...Option) (*WechatBot, error) {
 		store:           store,
 		botAgent:        o.botAgent,
 		lifecycleNotify: o.lifecycleNotify,
+		verifyPin:       o.verifyPin,
+		verifyCode:      o.verifyCode,
 	}
 
 	meta := &types.Meta{
