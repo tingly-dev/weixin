@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/tingly-dev/weixin/v2/message"
 	"github.com/tingly-dev/weixin/v2/storage"
@@ -12,9 +13,33 @@ import (
 	"github.com/tingly-dev/weixin/v2/wechat/api"
 )
 
+// GetUpdatesOption configures a single GetUpdates call.
+type GetUpdatesOption func(*getUpdatesOptions)
+
+type getUpdatesOptions struct {
+	timeout time.Duration
+}
+
+// WithPollTimeout sets how long this long-poll may wait for the server.
+// Pass the previous result's LongPollingTimeout (the server's
+// longpolling_timeout_ms) here, as openclaw-weixin does. Zero or negative
+// keeps api.DefaultLongPollTimeout.
+func WithPollTimeout(d time.Duration) GetUpdatesOption {
+	return func(o *getUpdatesOptions) {
+		if d > 0 {
+			o.timeout = d
+		}
+	}
+}
+
 // GetUpdates fetches new messages using long-polling.
 // This is a single poll request.
-func (b *WechatBot) GetUpdates(ctx context.Context, syncBuf string) (*types.GetUpdatesResult, error) {
+func (b *WechatBot) GetUpdates(ctx context.Context, syncBuf string, opts ...GetUpdatesOption) (*types.GetUpdatesResult, error) {
+	o := getUpdatesOptions{timeout: api.DefaultLongPollTimeout}
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	if b.account == nil {
 		return nil, fmt.Errorf("bot has no account configured")
 	}
@@ -38,7 +63,7 @@ func (b *WechatBot) GetUpdates(ctx context.Context, syncBuf string) (*types.GetU
 	}
 
 	// Call getUpdates with timeout
-	resp, err := b.account.Client().GetUpdates(ctx, syncBuf)
+	resp, err := b.account.Client().GetUpdatesWithTimeout(ctx, syncBuf, o.timeout)
 	if err != nil {
 		return nil, fmt.Errorf("get updates: %w", err)
 	}

@@ -31,8 +31,20 @@ var (
 
 // PauseSession pauses all inbound/outbound API calls for accountId for one hour.
 func PauseSession(accountID string) {
-	until := time.Now().Add(SessionPauseDuration)
-	pauseUntilMap.Store(accountID, until)
+	PauseSessionFor(accountID, SessionPauseDuration)
+}
+
+// PauseSessionFor pauses all inbound/outbound API calls for accountId for d.
+// Hosts that keep their own pause window use it to line the SDK's guard up
+// with theirs.
+func PauseSessionFor(accountID string, d time.Duration) {
+	pauseUntilMap.Store(accountID, time.Now().Add(d))
+}
+
+// ResumeSession lifts a pause before it expires, for example after the host's
+// own pause window ended or the account logged in again.
+func ResumeSession(accountID string) {
+	pauseUntilMap.Delete(accountID)
 }
 
 // IsSessionPaused returns true when the bot is still within its one-hour cooldown window.
