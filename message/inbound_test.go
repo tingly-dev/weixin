@@ -3,7 +3,7 @@ package message
 import (
 	"testing"
 
-	"github.com/tingly-dev/weixin/wechat/api"
+	"github.com/tingly-dev/weixin/v2/wechat/api"
 )
 
 func TestConvertInboundMessage_NoQuote_LeavesReplyFieldsEmpty(t *testing.T) {

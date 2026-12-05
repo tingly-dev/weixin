@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/tingly-dev/weixin/types"
+	"github.com/tingly-dev/weixin/v2/types"
 )
 
 // GetUploadURL returns a placeholder — WeCom doesn't use pre-signed URLs.

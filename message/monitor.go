@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tingly-dev/weixin/storage"
-	"github.com/tingly-dev/weixin/wechat/api"
+	"github.com/tingly-dev/weixin/v2/storage"
+	"github.com/tingly-dev/weixin/v2/wechat/api"
 )
 
 const (

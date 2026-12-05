@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/tingly-dev/weixin/message"
-	"github.com/tingly-dev/weixin/storage"
-	"github.com/tingly-dev/weixin/types"
-	"github.com/tingly-dev/weixin/wechat/api"
+	"github.com/tingly-dev/weixin/v2/message"
+	"github.com/tingly-dev/weixin/v2/storage"
+	"github.com/tingly-dev/weixin/v2/types"
+	"github.com/tingly-dev/weixin/v2/wechat/api"
 )
 
 // GetUpdates fetches new messages using long-polling.

@@ -19,8 +19,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/tingly-dev/weixin/types"
-	"github.com/tingly-dev/weixin/wecom"
+	"github.com/tingly-dev/weixin/v2/types"
+	"github.com/tingly-dev/weixin/v2/wecom"
 )
 
 func main() {

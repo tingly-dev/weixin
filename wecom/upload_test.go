@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/tingly-dev/weixin/types"
+	"github.com/tingly-dev/weixin/v2/types"
 )
 
 // TestUploadMedia_UsesRealServerIssuedIDs is the regression test for the

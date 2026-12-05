@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tingly-dev/weixin/types"
+	"github.com/tingly-dev/weixin/v2/types"
 )
 
 // qrScript is a fake iLink QR login server. Each get_qrcode_status call pops

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tingly-dev/weixin/wechat/api"
+	"github.com/tingly-dev/weixin/v2/wechat/api"
 )
 
 func TestMonitor_StaleTokenInRetPausesSession(t *testing.T) {

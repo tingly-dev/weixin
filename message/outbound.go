@@ -6,9 +6,9 @@ import (
 	"encoding/hex"
 	"fmt"
 
-	"github.com/tingly-dev/weixin/message/media"
-	"github.com/tingly-dev/weixin/types"
-	"github.com/tingly-dev/weixin/wechat/api"
+	"github.com/tingly-dev/weixin/v2/message/media"
+	"github.com/tingly-dev/weixin/v2/types"
+	"github.com/tingly-dev/weixin/v2/wechat/api"
 )
 
 // ConvertToOutboundMessage converts an OutboundMessage to WeChat message format for sending.

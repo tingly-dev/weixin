@@ -3,7 +3,7 @@ package wecom
 import (
 	"time"
 
-	"github.com/tingly-dev/weixin/types"
+	"github.com/tingly-dev/weixin/v2/types"
 )
 
 // convertToChannelMessage converts a WeCom IncomingMessage to an SDK Message.

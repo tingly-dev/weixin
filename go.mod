@@ -1,4 +1,4 @@
-module github.com/tingly-dev/weixin
+module github.com/tingly-dev/weixin/v2
 
 go 1.22
 

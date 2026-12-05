@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tingly-dev/weixin/message"
+	"github.com/tingly-dev/weixin/v2/message"
 )
 
 func newGetUpdatesBot(t *testing.T, accountID, body string) *WechatBot {
