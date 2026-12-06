@@ -45,12 +45,12 @@ func ConvertInboundMessage(msg *api.WeixinMessage, accountID, cdnBaseURL string)
 					}
 				}
 				// Image top-level aeskey field is hex-encoded; convert to base64 to match
-			// media.aes_key format expected by parseAesKey in the CDN download layer.
-			if a.AESKey == "" && item.ImageItem.AESKey != "" {
-				if b, err := hex.DecodeString(item.ImageItem.AESKey); err == nil {
-					a.AESKey = base64.StdEncoding.EncodeToString(b)
+				// media.aes_key format expected by parseAesKey in the CDN download layer.
+				if a.AESKey == "" && item.ImageItem.AESKey != "" {
+					if b, err := hex.DecodeString(item.ImageItem.AESKey); err == nil {
+						a.AESKey = base64.StdEncoding.EncodeToString(b)
+					}
 				}
-			}
 				attachments = append(attachments, a)
 			}
 
@@ -106,15 +106,19 @@ func ConvertInboundMessage(msg *api.WeixinMessage, accountID, cdnBaseURL string)
 	}
 
 	result := &types.Message{
-		MessageID:    string(msg.MessageID),
-		AccountID:    accountID,
-		ChatType:     types.ChatTypeDirect, // WeChat only supports direct messages
-		Timestamp:    timestamp,
-		Text:         text,
-		Attachments:  attachments,
-		From:         msg.ToUserID, // Bot ID (sender of this message in the system)
-		SenderID:     msg.ToUserID,
-		To:           msg.FromUserID, // User ID (who sent the message - this is the reply target)
+		MessageID:   string(msg.MessageID),
+		AccountID:   accountID,
+		ChatType:    types.ChatTypeDirect, // WeChat only supports direct messages
+		Timestamp:   timestamp,
+		Text:        text,
+		Attachments: attachments,
+		// On an inbound message from_user_id is the WeChat user who sent it
+		// and to_user_id is this bot. WeChat chats are one-to-one, so the
+		// sender is also the conversation and the reply target: like
+		// openclaw-weixin's inbound context, To carries from_user_id too.
+		From:         msg.FromUserID,
+		SenderID:     msg.FromUserID,
+		To:           msg.FromUserID,
 		ContextToken: msg.ContextToken,
 		Metadata: map[string]interface{}{
 			"session_id":    msg.SessionID,

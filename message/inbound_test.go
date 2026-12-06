@@ -180,3 +180,30 @@ func TestConvertInboundMessage_QuoteFallsBackToNestedMsgID(t *testing.T) {
 		t.Fatalf("ReplyToBody = %q, want inline text", got.ReplyToBody)
 	}
 }
+
+// TestConvertInboundMessage_SenderIsFromUser pins the identity mapping: the
+// sender is the WeChat user (from_user_id), not the bot (to_user_id), so two
+// users talking to one bot are two senders. To stays the reply target.
+func TestConvertInboundMessage_SenderIsFromUser(t *testing.T) {
+	for _, user := range []string{"alice@im.wechat", "bob@im.wechat"} {
+		msg := &api.WeixinMessage{
+			MessageID:  "5",
+			FromUserID: user,
+			ToUserID:   "bot-1@im.bot",
+			ItemList: []api.MessageItem{
+				{Type: api.MessageItemTypeText, TextItem: &api.TextItem{Text: "hi"}},
+			},
+		}
+
+		got := ConvertInboundMessage(msg, "acct-1", "")
+		if got.From != user || got.SenderID != user {
+			t.Fatalf("From/SenderID = %q/%q, want %q", got.From, got.SenderID, user)
+		}
+		if got.To != user {
+			t.Fatalf("To = %q, want reply target %q", got.To, user)
+		}
+		if got.Metadata["to_user_id"] != "bot-1@im.bot" {
+			t.Fatalf("to_user_id metadata = %v, want bot id", got.Metadata["to_user_id"])
+		}
+	}
+}
