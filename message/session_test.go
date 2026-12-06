@@ -1,6 +1,9 @@
 package message
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestStaleTokenErrCode_AliasBackwardCompat(t *testing.T) {
 	// The deprecated alias must remain equal so external importers keep compiling.
@@ -34,3 +37,24 @@ func TestIsStaleTokenError(t *testing.T) {
 type errRetMinus14 string
 
 func (e errRetMinus14) Error() string { return string(e) }
+
+func TestPauseSessionForAndResume(t *testing.T) {
+	const id = "pause-for-account"
+	PauseSessionFor(id, time.Hour)
+	if !IsSessionPaused(id) {
+		t.Fatal("PauseSessionFor should pause the session")
+	}
+	if r := GetRemainingPauseMs(id); r <= 59*time.Minute || r > time.Hour {
+		t.Fatalf("remaining = %v, want about 1h", r)
+	}
+	ResumeSession(id)
+	if IsSessionPaused(id) || AssertSessionActive(id) != nil {
+		t.Fatal("ResumeSession should lift the pause")
+	}
+
+	PauseSessionFor(id, 20*time.Millisecond)
+	time.Sleep(40 * time.Millisecond)
+	if IsSessionPaused(id) {
+		t.Fatal("a short pause should expire on its own")
+	}
+}
