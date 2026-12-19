@@ -20,6 +20,20 @@ const (
 	RetryDelay = 1 * time.Second
 )
 
+// Per-attempt deadline of a CDN upload: a base plus time for the body at a
+// slow link's rate. Without it one stalled POST (no response, no reset) holds
+// until the caller's deadline and the retries below never run. Upstream sets
+// no deadline at all and leaves it to the caller's abort signal; the base and
+// rate are generous so a large file on a slow link is not cut off.
+var (
+	uploadAttemptBase = 30 * time.Second
+	uploadMinRate     = 64 << 10 // bytes per second
+)
+
+func uploadAttemptTimeout(size int) time.Duration {
+	return uploadAttemptBase + time.Duration(size/uploadMinRate)*time.Second
+}
+
 // UploadBufferToCdn uploads encrypted buffer to WeChat CDN with retry logic.
 // When uploadFullURL is non-empty, it is used directly instead of client-side URL construction.
 // Returns the download encrypted_query_param from the CDN response.
@@ -40,12 +54,20 @@ func UploadBufferToCdn(ctx context.Context, plaintext []byte, uploadParam, filek
 
 	var lastError error
 	for attempt := 1; attempt <= MaxUploadRetries; attempt++ {
-		downloadParam, err := uploadToCdn(ctx, uploadURL, ciphertext)
+		attemptCtx, cancel := context.WithTimeout(ctx, uploadAttemptTimeout(len(ciphertext)))
+		downloadParam, err := uploadToCdn(attemptCtx, uploadURL, ciphertext)
+		cancel()
 		if err == nil {
 			return downloadParam, nil
 		}
 
 		lastError = err
+
+		// The caller's own deadline or cancellation ends the upload; only an
+		// attempt's own timeout is retried.
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("CDN upload attempt %d: %w", attempt, err)
+		}
 
 		// Don't retry on client errors (4xx)
 		if isClientError(err) {
@@ -56,7 +78,7 @@ func UploadBufferToCdn(ctx context.Context, plaintext []byte, uploadParam, filek
 		if attempt < MaxUploadRetries {
 			select {
 			case <-ctx.Done():
-				return "", ctx.Err()
+				return "", fmt.Errorf("CDN upload attempt %d: %w (then %w)", attempt, err, ctx.Err())
 			case <-time.After(RetryDelay):
 				// Continue to next attempt
 			}
