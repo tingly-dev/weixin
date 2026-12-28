@@ -6,7 +6,7 @@ A comprehensive Go SDK for building WeChat and WeCom (Enterprise WeChat) bots vi
 
 ### WeChat Bot
 - **QR Code Login** - Easy account authorization via QR code scanning
-- **Long-Polling** - Efficient message synchronization with server-side timeout
+- **Long-Polling** - `bot.Run` keeps the long-poll going: backoff with jitter, session pause, reconnect events
 - **Rich Message Types** - Support for text, image, voice, file, and video messages
 - **CDN Media Uploads** - AES-128-ECB encrypted media uploads/downloads
 - **Account Management** - Persistent account storage and management
@@ -174,6 +174,29 @@ api/            - Low-level WeChat HTTP client
 message/        - Message conversion and processing
 storage/        - File system persistence
 ```
+
+## Receiving messages
+
+`bot.Run(ctx, handler, opts...)` owns the getupdates long-poll and blocks
+until `ctx` ends. `handler` is a `types.EventHandler`, the same interface the
+WeCom client reports through.
+
+- **Messages** go to `OnMessage`, with `Metadata["context_token"]` set. The
+  token is also cached for replies (`message.GetContextToken`). An error
+  returned from `OnMessage` goes to `OnError`, and polling goes on.
+- **A failed poll never stops the loop.** `Run` keeps the sync buffer and
+  waits a capped, jittered backoff: 1s doubling to 30s, set with
+  `WithRetryBackoff`. It reports `reconnecting` (`attempt`, `delay_ms`,
+  `error`, `since`), then `reconnected` (`attempts`, `downtime_ms`) on the
+  first good poll.
+- **Session expired (errcode -14):** `Run` pauses the account for 1h (set with
+  `WithSessionPause`) and reports `session_paused` (`until`, `pause_ms`), then
+  `session_resumed`. A new `Run` lifts an earlier pause.
+- The long-poll uses the server's `longpolling_timeout_ms`.
+
+`Run` calls the handler from its own goroutine and does not recover panics.
+`bot.NewMonitor()` runs it in the background with a single message function.
+`message.Monitor` is deprecated.
 
 ## HTTP transport
 
