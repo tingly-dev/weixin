@@ -7,8 +7,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"sync"
@@ -87,10 +89,13 @@ func (c *Client) httpClient(timeout time.Duration) *http.Client {
 // likely went over the same broken path (a network change, a middlebox that
 // dropped its state), and net/http does not retry a POST that fails on a
 // reused one. Close them so the next request, often a reply, dials afresh.
-// A request whose context ended (a long-poll reaching its deadline, a
-// caller's cancel) is not a broken path.
-func (c *Client) transportFailed(ctx context.Context) {
-	if ctx.Err() != nil {
+// A timeout (a long-poll reaching its deadline, a slow server) or a
+// caller's cancel is not a broken path: the timed-out connection is closed
+// anyway, and the shared pool serves other accounts too.
+func (c *Client) transportFailed(ctx context.Context, err error) {
+	var ne net.Error
+	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, context.Canceled) || (errors.As(err, &ne) && ne.Timeout()) {
 		return
 	}
 	c.CloseIdleConnections()
@@ -188,14 +193,14 @@ func (c *Client) doRequestWithClient(ctx context.Context, endpoint string, clien
 			fmt.Printf("[weixin] %s network error: type=%s description=%s code=%s\n",
 				endpoint, fe.Type, fe.Description, fe.Code)
 		}
-		c.transportFailed(ctx)
+		c.transportFailed(ctx, err)
 		return fmt.Errorf("send request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respData, err := io.ReadAll(resp.Body)
 	if err != nil {
-		c.transportFailed(ctx)
+		c.transportFailed(ctx, err)
 		return fmt.Errorf("read response: %w", err)
 	}
 

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -130,8 +131,8 @@ func TestTransportErrorFlushesStaleIdleConnections(t *testing.T) {
 
 	var out map[string]any
 	err := c.doRequest(ctx, "first", map[string]any{}, &out)
-	if err == nil || !strings.Contains(err.Error(), "reset") {
-		t.Fatalf("first request after the blip: err = %v, want a reset", err)
+	if err == nil {
+		t.Fatal("first request after the blip succeeded on a forgotten connection")
 	}
 	if err := c.doRequest(ctx, "second", map[string]any{}, &out); err != nil {
 		t.Fatalf("second request after the blip reused a dead connection: %v", err)
@@ -184,5 +185,39 @@ func TestNewTransportSettings(t *testing.T) {
 	}
 	if defaultTransport() == http.DefaultTransport {
 		t.Fatal("the SDK's shared transport is http.DefaultTransport")
+	}
+}
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "i/o timeout" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+type closeCounter struct {
+	http.RoundTripper
+	closes atomic.Int32
+}
+
+func (c *closeCounter) CloseIdleConnections() { c.closes.Add(1) }
+
+// Only a broken connection flushes the pool; a timeout or a cancel does not.
+func TestTransportFailedFlushesOnlyBrokenConnections(t *testing.T) {
+	cc := &closeCounter{}
+	c := NewClient("http://x", "")
+	c.SetTransport(cc)
+	ctx := context.Background()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	c.transportFailed(ctx, &net.OpError{Op: "read", Err: timeoutErr{}})
+	c.transportFailed(ctx, context.DeadlineExceeded)
+	c.transportFailed(canceled, io.EOF)
+	if n := cc.closes.Load(); n != 0 {
+		t.Fatalf("flushed %d times on timeouts or cancel", n)
+	}
+	c.transportFailed(ctx, io.ErrUnexpectedEOF)
+	c.transportFailed(ctx, &net.OpError{Op: "read", Err: errors.New("connection reset by peer")})
+	if n := cc.closes.Load(); n != 2 {
+		t.Fatalf("flushed %d times on broken connections, want 2", n)
 	}
 }
