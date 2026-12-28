@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -29,7 +31,7 @@ type ClientConfig struct {
 	HeartbeatInterval    time.Duration
 	ReconnectBaseDelay   time.Duration
 	ReconnectMaxDelay    time.Duration
-	MaxReconnectAttempts int // -1 for infinite
+	MaxReconnectAttempts int // network drops; default -1 (until Disconnect)
 	MaxAuthFailures      int // -1 for infinite
 	ReplyAckTimeout      time.Duration
 	Logger               *log.Logger // nil for silent
@@ -97,6 +99,7 @@ type Client struct {
 
 	reconnectAttempts   int
 	authFailureAttempts int
+	reconnecting        bool // a reconnectLoop is running
 }
 
 // NewClient creates a new WeCom AI Bot client.
@@ -145,7 +148,10 @@ func (c *Client) Connect(ctx context.Context) error {
 // connectOnce dials, authenticates, and starts the read/heartbeat loops for a
 // single connection attempt. Used by both Connect and the reconnect loop.
 func (c *Client) connectOnce(ctx context.Context) error {
+	netDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 	dialer := websocket.Dialer{
+		Proxy:            http.ProxyFromEnvironment,
+		NetDialContext:   netDialer.DialContext,
 		HandshakeTimeout: 10 * time.Second,
 	}
 
@@ -354,29 +360,31 @@ func (c *Client) readLoop(ctx context.Context) {
 }
 
 func (c *Client) handleReadError(ctx context.Context, err error) {
+	// A teardown we started (Disconnect, missed heartbeats) cancels the loop
+	// context before closing the socket; whoever tore it down reports it.
+	if ctx.Err() != nil {
+		return
+	}
 	if websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure) {
 		c.cfg.log("connection lost: %v", err)
 	} else {
 		c.cfg.log("connection closed")
 	}
+	c.connectionLost(ctx, err)
+}
 
+// connectionLost handles an unexpected drop: it closes the socket, reports
+// "disconnected" and starts reconnecting unless the client was closed.
+func (c *Client) connectionLost(ctx context.Context, cause error) {
 	c.teardownConn()
-
-	// Notify handler
 	if c.handler != nil {
 		c.handler.OnEvent(ctx, &types.Event{
 			EventType: "disconnected",
 			Timestamp: time.Now(),
-			Payload:   map[string]interface{}{"reason": err.Error()},
+			Payload:   map[string]interface{}{"reason": cause.Error()},
 		})
 	}
-
-	c.mu.Lock()
-	manual := c.manualClose
-	c.mu.Unlock()
-	if !manual {
-		go c.scheduleReconnect(false)
-	}
+	c.startReconnect(cause)
 }
 
 // ---------------------------------------------------------------------------
@@ -485,20 +493,7 @@ func (c *Client) heartbeatLoop(ctx context.Context) {
 
 			if missedPongs >= 2 {
 				c.cfg.log("too many missed heartbeats, closing connection")
-				c.teardownConn()
-				if c.handler != nil {
-					c.handler.OnEvent(ctx, &types.Event{
-						EventType: "disconnected",
-						Timestamp: time.Now(),
-						Payload:   map[string]interface{}{"reason": "missed heartbeats"},
-					})
-				}
-				c.mu.Lock()
-				manual := c.manualClose
-				c.mu.Unlock()
-				if !manual {
-					go c.scheduleReconnect(false)
-				}
+				c.connectionLost(ctx, errors.New("missed heartbeats"))
 				return
 			}
 		}
@@ -509,86 +504,134 @@ func (c *Client) heartbeatLoop(ctx context.Context) {
 // Internal: reconnect
 // ---------------------------------------------------------------------------
 
-// scheduleReconnect waits with exponential backoff, then retries connectOnce.
-// It uses separate attempt budgets for auth failures vs. network drops,
-// mirroring the official SDK's design (see ws.d.ts's scheduleReconnect doc).
-// A manual Disconnect (which cancels lifecycleCtx) aborts any pending or
-// future reconnect.
-func (c *Client) scheduleReconnect(authFailure bool) {
+// startReconnect starts the reconnect loop unless one is already running or
+// the client was closed. Only one loop runs at a time, so a drop reported
+// twice can't open two connections.
+func (c *Client) startReconnect(cause error) {
 	c.mu.Lock()
-	manual := c.manualClose
-	lifecycleCtx := c.lifecycleCtx
-	c.mu.Unlock()
-	if manual || lifecycleCtx == nil {
+	if c.manualClose || c.lifecycleCtx == nil || c.reconnecting {
+		c.mu.Unlock()
 		return
 	}
-
-	var attempt, maxAttempts int
-	c.mu.Lock()
-	if authFailure {
-		c.authFailureAttempts++
-		attempt = c.authFailureAttempts
-	} else {
-		c.reconnectAttempts++
-		attempt = c.reconnectAttempts
-	}
+	c.reconnecting = true
 	c.mu.Unlock()
-	if authFailure {
-		maxAttempts = c.cfg.MaxAuthFailures
-	} else {
-		maxAttempts = c.cfg.MaxReconnectAttempts
-	}
+	go c.reconnectLoop(cause)
+}
 
-	if maxAttempts >= 0 && attempt > maxAttempts {
-		c.cfg.log("wecom: giving up reconnecting after %d attempts (authFailure=%v)", attempt-1, authFailure)
+// reconnectLoop retries connectOnce with capped, jittered exponential
+// backoff until it connects or the client is closed. Network failures retry
+// MaxReconnectAttempts times (unlimited by default) and auth rejections
+// MaxAuthFailures times, as separate budgets like the official SDK; when a
+// budget runs out it reports "reconnect_failed" and stops.
+func (c *Client) reconnectLoop(cause error) {
+	authFailure := errors.Is(cause, errAuthFailed)
+	for {
+		c.mu.Lock()
+		lifecycleCtx := c.lifecycleCtx
+		if c.manualClose || lifecycleCtx == nil || lifecycleCtx.Err() != nil {
+			c.reconnecting = false
+			c.mu.Unlock()
+			return
+		}
+		var attempt, maxAttempts int
+		if authFailure {
+			c.authFailureAttempts++
+			attempt, maxAttempts = c.authFailureAttempts, c.cfg.MaxAuthFailures
+		} else {
+			c.reconnectAttempts++
+			attempt, maxAttempts = c.reconnectAttempts, c.cfg.MaxReconnectAttempts
+		}
+		c.mu.Unlock()
+
+		if maxAttempts >= 0 && attempt > maxAttempts {
+			c.cfg.log("wecom: giving up reconnecting after %d attempts (authFailure=%v)", attempt-1, authFailure)
+			c.mu.Lock()
+			c.reconnecting = false
+			c.mu.Unlock()
+			if c.handler != nil {
+				c.handler.OnEvent(lifecycleCtx, &types.Event{
+					EventType: "reconnect_failed",
+					Timestamp: time.Now(),
+					Payload:   map[string]interface{}{"attempts": attempt - 1, "auth_failure": authFailure, "error": cause.Error()},
+				})
+			}
+			return
+		}
+
+		delay := reconnectDelay(attempt, c.cfg.ReconnectBaseDelay, c.cfg.ReconnectMaxDelay)
+		c.cfg.log("wecom: reconnecting in %s (attempt %d, authFailure=%v): %v", delay, attempt, authFailure, cause)
 		if c.handler != nil {
 			c.handler.OnEvent(lifecycleCtx, &types.Event{
-				EventType: "reconnect_failed",
+				EventType: "reconnecting",
 				Timestamp: time.Now(),
-				Payload:   map[string]interface{}{"attempts": attempt - 1, "auth_failure": authFailure},
+				Payload: map[string]interface{}{
+					"attempt": attempt, "delay_ms": delay.Milliseconds(),
+					"auth_failure": authFailure, "error": cause.Error(),
+				},
+			})
+		}
+
+		timer := time.NewTimer(delay)
+		select {
+		case <-lifecycleCtx.Done():
+			timer.Stop()
+			c.mu.Lock()
+			c.reconnecting = false
+			c.mu.Unlock()
+			return
+		case <-timer.C:
+		}
+
+		if err := c.connectOnce(lifecycleCtx); err != nil {
+			c.cfg.log("wecom: reconnect attempt %d failed: %v", attempt, err)
+			cause, authFailure = err, errors.Is(err, errAuthFailed)
+			continue
+		}
+
+		c.mu.Lock()
+		if !c.connected {
+			// Dropped again before we got here; its startReconnect saw this
+			// loop still running, so keep going.
+			c.mu.Unlock()
+			cause, authFailure = errors.New("connection lost right after reconnecting"), false
+			continue
+		}
+		attempts := attempt
+		c.reconnectAttempts = 0
+		c.authFailureAttempts = 0
+		c.reconnecting = false
+		c.mu.Unlock()
+		if c.handler != nil {
+			c.handler.OnEvent(lifecycleCtx, &types.Event{
+				EventType: "reconnected",
+				Timestamp: time.Now(),
+				Payload:   map[string]interface{}{"attempts": attempts},
 			})
 		}
 		return
 	}
+}
 
-	delay := c.cfg.ReconnectBaseDelay * time.Duration(int64(1)<<uint(attempt-1))
-	if delay <= 0 || delay > c.cfg.ReconnectMaxDelay {
-		delay = c.cfg.ReconnectMaxDelay
+// reconnectDelay returns the wait before the attempt-th reconnect: base
+// doubled per attempt and capped at max, with "equal jitter" (a random point
+// in the upper half) so clients that lost the same network don't reconnect
+// in lockstep.
+func reconnectDelay(attempt int, base, max time.Duration) time.Duration {
+	if attempt < 1 {
+		attempt = 1
 	}
-
-	c.cfg.log("wecom: reconnecting in %s (attempt %d, authFailure=%v)", delay, attempt, authFailure)
-	if c.handler != nil {
-		c.handler.OnEvent(lifecycleCtx, &types.Event{
-			EventType: "reconnecting",
-			Timestamp: time.Now(),
-			Payload:   map[string]interface{}{"attempt": attempt, "delay_ms": delay.Milliseconds()},
-		})
+	d := base
+	for i := 1; i < attempt && d < max; i++ {
+		d *= 2
 	}
-
-	timer := time.NewTimer(delay)
-	select {
-	case <-lifecycleCtx.Done():
-		timer.Stop()
-		return
-	case <-timer.C:
+	if d > max || d <= 0 {
+		d = max
 	}
-
-	if err := c.connectOnce(lifecycleCtx); err != nil {
-		c.cfg.log("wecom: reconnect attempt %d failed: %v", attempt, err)
-		c.scheduleReconnect(errors.Is(err, errAuthFailed))
-		return
+	half := d / 2
+	if half <= 0 {
+		return d
 	}
-
-	c.mu.Lock()
-	c.reconnectAttempts = 0
-	c.authFailureAttempts = 0
-	c.mu.Unlock()
-	if c.handler != nil {
-		c.handler.OnEvent(lifecycleCtx, &types.Event{
-			EventType: "reconnected",
-			Timestamp: time.Now(),
-		})
-	}
+	return half + rand.N(half+1)
 }
 
 // ---------------------------------------------------------------------------

@@ -18,7 +18,7 @@ A comprehensive Go SDK for building WeChat and WeCom (Enterprise WeChat) bots vi
 - **Interactive Cards** - Template cards with buttons and interactive elements
 - **Rich Media** - Image, file, and video with AES-256-CBC encryption
 - **Event Handling** - Support for chat events, card clicks, and feedback
-- **Auto Reconnection** - Automatic reconnection with heartbeat monitoring
+- **Auto Reconnection** - A drop (network error, missed heartbeats) is reported once (`disconnected`). Reconnect attempts use backoff with jitter, 1s doubling to 30s, and are reported as `reconnecting` (`attempt`, `delay_ms`, `error`). Network drops retry until `Disconnect`; auth rejections stop after `MaxAuthFailures` with `reconnect_failed`. Success is reported as `reconnected`. Only one reconnect runs at a time, and `WecomBot.Connect` stops the old client first, so a bot never holds two connections.
 
 ## Installation
 

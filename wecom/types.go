@@ -272,7 +272,7 @@ const (
 	DefaultHeartbeatInterval    = 30 * time.Second
 	DefaultReconnectBaseDelay   = 1 * time.Second
 	DefaultReconnectMaxDelay    = 30 * time.Second
-	DefaultMaxReconnectAttempts = 10
+	DefaultMaxReconnectAttempts = -1 // network drops retry until Disconnect
 	DefaultMaxAuthFailures      = 5
 	DefaultReplyAckTimeout      = 5 * time.Second
 	DefaultMaxReplyQueueSize    = 500

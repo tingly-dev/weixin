@@ -4,6 +4,7 @@ package wecom
 import (
 	"context"
 	"log"
+	"time"
 
 	"github.com/tingly-dev/weixin/v2/types"
 )
@@ -12,6 +13,13 @@ import (
 type WecomConfig struct {
 	// Logger for logging output (nil for silent)
 	Logger *log.Logger
+
+	// The fields below pass through to ClientConfig; zero keeps its default.
+	WsURL                string
+	ReconnectBaseDelay   time.Duration
+	ReconnectMaxDelay    time.Duration
+	MaxReconnectAttempts int
+	MaxAuthFailures      int
 }
 
 // WecomBot is the WeCom AI Bot.
@@ -77,17 +85,28 @@ func (b *WecomBot) SetEventHandler(handler types.EventHandler) {
 	}
 }
 
-// Connect connects the WebSocket to WeCom.
+// Connect connects the WebSocket to WeCom. It returns at once if the bot is
+// connected. Otherwise it stops the current client, which may still be
+// reconnecting on its own, before dialing a new one, so a bot never runs two
+// connections.
 func (b *WecomBot) Connect(ctx context.Context, botID, secret string) error {
 	if b.client != nil && b.client.IsConnected() {
 		return nil // Already connected
 	}
+	if b.client != nil {
+		b.client.Disconnect()
+	}
 
 	// Create client
 	b.client = NewClient(ClientConfig{
-		BotID:  botID,
-		Secret: secret,
-		Logger: b.config.Logger,
+		BotID:                botID,
+		Secret:               secret,
+		Logger:               b.config.Logger,
+		WsURL:                b.config.WsURL,
+		ReconnectBaseDelay:   b.config.ReconnectBaseDelay,
+		ReconnectMaxDelay:    b.config.ReconnectMaxDelay,
+		MaxReconnectAttempts: b.config.MaxReconnectAttempts,
+		MaxAuthFailures:      b.config.MaxAuthFailures,
 	})
 
 	// Apply stored event handler if any was registered
