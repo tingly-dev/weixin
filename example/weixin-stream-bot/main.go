@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -156,60 +155,36 @@ func qrLogin(bot *wechat.WechatBot) (string, error) {
 	return accountID, nil
 }
 
-// pollLoop continuously polls for messages and responds with streamed chunks.
+// pollLoop receives messages until ctx ends and responds with streamed chunks.
+// bot.Run owns the long-poll: backoff, session pause, sync buffer and
+// context tokens.
 func pollLoop(ctx context.Context, bot *wechat.WechatBot) {
-	syncBuf := ""
-	backoff := 2 * time.Second
-	const maxBackoff = 30 * time.Second
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, maxConcurrentHandlers)
-
-	for {
-		select {
-		case <-ctx.Done():
-			wg.Wait()
-			return
-		default:
-		}
-
-		result, err := bot.GetUpdates(ctx, syncBuf)
-		if err != nil {
-			log.Printf("GetUpdates error: %v\n", err)
-			time.Sleep(backoff)
-			backoff *= 2
-			if backoff > maxBackoff {
-				backoff = maxBackoff
-			}
-			continue
-		}
-
-		// Reset backoff on success
-		backoff = 2 * time.Second
-
-		// Check for session errors
-		if result.ErrCode != 0 {
-			log.Printf("Session error (code=%d): %s\n", result.ErrCode, result.ErrMsg)
-			time.Sleep(30 * time.Second)
-			continue
-		}
-
-		// Advance sync buffer
-		if result.SyncBuf != "" {
-			syncBuf = result.SyncBuf
-		}
-
-		// Process each message with bounded concurrency
-		for i, msg := range result.Messages {
-			msg := msg
-			sem <- struct{}{} // acquire slot
-			wg.Add(1)
-			go func(idx int) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				handleMessage(ctx, bot, msg, idx)
-			}(i)
-		}
+	if err := bot.Run(ctx, &pollHandler{bot: bot}); err != nil {
+		log.Printf("Run: %v\n", err)
 	}
+}
+
+// pollHandler handles what bot.Run reports.
+type pollHandler struct {
+	bot *wechat.WechatBot
+	n   int
+}
+
+func (h *pollHandler) OnMessage(ctx context.Context, msg *types.Message) error {
+	h.n++
+	go handleMessage(ctx, h.bot, msg, h.n)
+	return nil
+}
+
+func (h *pollHandler) OnReaction(context.Context, *types.Reaction) error { return nil }
+func (h *pollHandler) OnEdit(context.Context, *types.Message) error      { return nil }
+
+func (h *pollHandler) OnEvent(_ context.Context, e *types.Event) {
+	log.Printf("%s: %v\n", e.EventType, e.Payload)
+}
+
+func (h *pollHandler) OnError(_ context.Context, err error) {
+	log.Printf("error: %v\n", err)
 }
 
 // handleMessage processes a single message and sends a streamed reply.

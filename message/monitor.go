@@ -26,7 +26,12 @@ const (
 	RetryDelay = 2 * time.Second
 )
 
-// Monitor handles continuous long-polling for WeChat messages.
+// Monitor handles continuous long-polling for WeChat messages, handing the
+// raw api.WeixinMessage to its handler.
+//
+// Deprecated: use wechat.WechatBot.Run, which converts messages, backs off
+// with jitter, reports reconnect and session events, and stops with its
+// context.
 type Monitor struct {
 	accountID string
 	baseURL   string
@@ -208,6 +213,12 @@ func (m *Monitor) processMessage(ctx context.Context, msg *api.WeixinMessage) er
 	// Only process USER messages (ignore BOT messages)
 	if msg.MessageType != api.MessageTypeUser {
 		return nil
+	}
+
+	// Keep the context token where a reply looks for it: iLink refuses a
+	// message without one (ret=-2).
+	if msg.ContextToken != "" && msg.FromUserID != "" {
+		SetContextToken(m.accountID, msg.FromUserID, msg.ContextToken)
 	}
 
 	// Check for session change

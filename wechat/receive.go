@@ -4,6 +4,7 @@ package wechat
 import (
 	"context"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -122,15 +123,15 @@ func (b *WechatBot) GetUpdates(ctx context.Context, syncBuf string, opts ...GetU
 	}, nil
 }
 
-// Monitor handles continuous monitoring for messages.
-// The monitor internally receives api.WeixinMessage and converts them to
-// types.Message before passing to the user's handler.
+// Monitor runs Run in the background and hands each message to a single
+// handler function. Use Run directly to also see reconnect and session
+// events.
 type Monitor struct {
 	bot     *WechatBot
-	monitor *message.Monitor
 	handler func(ctx context.Context, msg *types.Message) error
 	mu      sync.RWMutex
-	running bool
+	cancel  context.CancelFunc
+	done    chan struct{}
 }
 
 // NewMonitor creates a new monitor for receiving messages continuously.
@@ -140,70 +141,88 @@ func (b *WechatBot) NewMonitor() *Monitor {
 	}
 }
 
-// SetHandler sets the message handler for the monitor.
-// The handler receives a types.Message (converted from the internal api.WeixinMessage).
+// SetHandler sets the message handler for the monitor. Messages carry
+// "context_token" in their Metadata.
 func (m *Monitor) SetHandler(handler func(ctx context.Context, msg *types.Message) error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.handler = handler
 }
 
-// Start starts the monitor.
+// Start starts polling in the background until ctx ends or Stop is called.
 func (m *Monitor) Start(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.running {
+	if m.cancel != nil {
 		return fmt.Errorf("monitor already running")
 	}
-
 	if m.bot.account == nil {
 		return fmt.Errorf("bot has no account configured")
 	}
 
-	account := m.bot.account.WeChatAccount()
-
-	// Create monitor
-	m.monitor = message.NewMonitor(m.bot.account.ID(), account.BaseURL, account.BotToken)
-	m.monitor.SetOnMessage(func(ctx context.Context, msg *api.WeixinMessage) error {
-		// Convert to types.Message
-		channelMsg := message.ConvertInboundMessage(msg, m.bot.account.ID(), m.bot.account.WeChatAccount().CDNBaseURL)
-		if channelMsg != nil && m.handler != nil {
-			return m.handler(ctx, channelMsg)
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	m.cancel, m.done = cancel, done
+	go func() {
+		defer close(done)
+		if err := m.bot.Run(ctx, monitorHandler{m}); err != nil {
+			log.Printf("[weixin] monitor: %v", err)
 		}
-		return nil
-	})
-	m.monitor.SetOnError(func(err error) {
-		fmt.Printf("[weixin] monitor error: %v\n", err)
-	})
-	m.monitor.SetOnSession(func(sessionID string) {
-		fmt.Printf("[weixin] new session detected: %s\n", sessionID)
-	})
-
-	// Start monitor
-	if err := m.monitor.Start(ctx); err != nil {
-		return fmt.Errorf("start monitor: %w", err)
-	}
-
-	m.running = true
+		// The run ended on its own (ctx cancelled): the monitor is stopped
+		// and may be started again. Stop may already have cleared it.
+		m.mu.Lock()
+		if m.done == done {
+			m.cancel, m.done = nil, nil
+		}
+		m.mu.Unlock()
+		cancel()
+	}()
 	return nil
 }
 
-// Stop stops the monitor.
+// Stop stops the monitor and waits for the poll in flight to end. Don't call
+// it from the message handler: the poll waits on the handler, so Stop would
+// wait forever. Cancel the context given to Start there instead.
 func (m *Monitor) Stop() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	cancel, done := m.cancel, m.done
+	m.cancel, m.done = nil, nil
+	m.mu.Unlock()
 
-	if m.monitor != nil {
-		m.monitor.Stop()
-		m.monitor = nil
+	if cancel != nil {
+		cancel()
+		<-done
 	}
-	m.running = false
 }
 
 // IsRunning returns whether the monitor is running.
 func (m *Monitor) IsRunning() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.running
+	return m.cancel != nil
+}
+
+// monitorHandler adapts Monitor's handler function to types.EventHandler.
+type monitorHandler struct{ m *Monitor }
+
+func (h monitorHandler) OnMessage(ctx context.Context, msg *types.Message) error {
+	h.m.mu.RLock()
+	handler := h.m.handler
+	h.m.mu.RUnlock()
+	if handler == nil {
+		return nil
+	}
+	return handler(ctx, msg)
+}
+
+func (monitorHandler) OnReaction(context.Context, *types.Reaction) error { return nil }
+func (monitorHandler) OnEdit(context.Context, *types.Message) error      { return nil }
+
+func (monitorHandler) OnEvent(_ context.Context, e *types.Event) {
+	log.Printf("[weixin] monitor %s: %v", e.EventType, e.Payload)
+}
+
+func (monitorHandler) OnError(_ context.Context, err error) {
+	log.Printf("[weixin] monitor error: %v", err)
 }
