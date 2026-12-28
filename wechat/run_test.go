@@ -285,3 +285,56 @@ func TestRetryDelay(t *testing.T) {
 		}
 	}
 }
+
+// A pause something else set (a send answered with -14) is waited out, not
+// restarted at the full session pause.
+func TestRunWaitsOutAPauseSetElsewhere(t *testing.T) {
+	bot, ilink := newScriptedBot(t, "run-guard",
+		body(`{"ret":0,"get_updates_buf":"b1","longpolling_timeout_ms":300}`),
+		hangPoll,
+		body(helloUpdate),
+	)
+	rec := newRecorder()
+	startRun(t, bot, rec, WithSessionPause(time.Hour))
+	ilink.nextPoll(5 * time.Second)
+	ilink.nextPoll(5 * time.Second) // hangs for 300ms
+	message.PauseSessionFor("run-guard", 400*time.Millisecond)
+
+	e := rec.nextEvent(t)
+	if e.EventType != EventSessionPaused {
+		t.Fatalf("event = %+v", e)
+	}
+	if ms, _ := e.Payload["pause_ms"].(int64); ms <= 0 || ms > 400 {
+		t.Fatalf("pause_ms = %v, want what was left of the 400ms pause", e.Payload["pause_ms"])
+	}
+	if e := rec.nextEvent(t); e.EventType != EventSessionResumed {
+		t.Fatalf("event after pause = %+v", e)
+	}
+	if m := rec.nextMsg(t); m.Text != "hello" {
+		t.Fatalf("message = %q", m.Text)
+	}
+}
+
+// A Monitor whose context ended is stopped and can be started again.
+func TestMonitorRestartsAfterItsContextEnds(t *testing.T) {
+	bot, ilink := newScriptedBot(t, "monitor-restart")
+	m := bot.NewMonitor()
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ilink.nextPoll(5 * time.Second)
+	cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for m.IsRunning() {
+		if time.Now().After(deadline) {
+			t.Fatal("monitor still running after its context ended")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	t.Cleanup(m.Stop)
+	ilink.nextPoll(5 * time.Second)
+}

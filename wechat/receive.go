@@ -169,11 +169,21 @@ func (m *Monitor) Start(ctx context.Context) error {
 		if err := m.bot.Run(ctx, monitorHandler{m}); err != nil {
 			log.Printf("[weixin] monitor: %v", err)
 		}
+		// The run ended on its own (ctx cancelled): the monitor is stopped
+		// and may be started again. Stop may already have cleared it.
+		m.mu.Lock()
+		if m.done == done {
+			m.cancel, m.done = nil, nil
+		}
+		m.mu.Unlock()
+		cancel()
 	}()
 	return nil
 }
 
-// Stop stops the monitor and waits for the poll in flight to end.
+// Stop stops the monitor and waits for the poll in flight to end. Don't call
+// it from the message handler: the poll waits on the handler, so Stop would
+// wait forever. Cancel the context given to Start there instead.
 func (m *Monitor) Stop() {
 	m.mu.Lock()
 	cancel, done := m.cancel, m.done

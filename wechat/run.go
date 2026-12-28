@@ -114,7 +114,36 @@ func (b *WechatBot) Run(ctx context.Context, h types.EventHandler, opts ...RunOp
 		failures    int
 		since       time.Time
 	)
+	// pause holds off the account until the SDK guard's pause (capped at
+	// sessionPause) is over, reporting it; it returns false if ctx ended.
+	pause := func(d time.Duration) bool {
+		if d > o.sessionPause {
+			d = o.sessionPause
+		}
+		// Line the guard up with our pause so sends resume with the poll.
+		message.PauseSessionFor(accountID, d)
+		event(EventSessionPaused, map[string]interface{}{
+			"until": time.Now().Add(d), "pause_ms": d.Milliseconds(),
+		})
+		if !sleep(ctx, d) {
+			return false
+		}
+		message.ResumeSession(accountID)
+		event(EventSessionResumed, nil)
+		return true
+	}
+
 	for ctx.Err() == nil {
+		// Something else (a send answered with -14) paused the account
+		// meanwhile: wait out what is left of that pause rather than
+		// starting a new one.
+		if message.IsSessionPaused(accountID) {
+			if !pause(message.GetRemainingPauseMs(accountID)) {
+				return nil
+			}
+			continue
+		}
+
 		res, err := b.GetUpdates(ctx, syncBuf, WithPollTimeout(pollTimeout))
 		if err != nil {
 			if ctx.Err() != nil {
@@ -141,18 +170,11 @@ func (b *WechatBot) Run(ctx context.Context, h types.EventHandler, opts ...RunOp
 		}
 
 		if res.ErrCode == message.StaleTokenErrCode {
-			until := time.Now().Add(o.sessionPause)
-			// GetUpdates paused the account for the SDK's fixed hour; line
-			// the guard up with ours so sends and polls resume together.
-			message.PauseSessionFor(accountID, o.sessionPause)
-			event(EventSessionPaused, map[string]interface{}{
-				"until": until, "pause_ms": o.sessionPause.Milliseconds(),
-			})
-			if !sleep(ctx, o.sessionPause) {
+			// The server said the session expired (GetUpdates paused the
+			// account for the SDK's fixed hour): pause for ours.
+			if !pause(o.sessionPause) {
 				return nil
 			}
-			message.ResumeSession(accountID)
-			event(EventSessionResumed, nil)
 			continue
 		}
 

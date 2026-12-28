@@ -25,14 +25,17 @@ var errAuthFailed = errors.New("wecom: auth failed")
 
 // ClientConfig holds configuration for the WeCom AI Bot WebSocket client.
 type ClientConfig struct {
-	BotID                string
-	Secret               string
-	WsURL                string // default: wss://openws.work.weixin.qq.com
-	HeartbeatInterval    time.Duration
-	ReconnectBaseDelay   time.Duration
-	ReconnectMaxDelay    time.Duration
-	MaxReconnectAttempts int // network drops; default -1 (until Disconnect)
-	MaxAuthFailures      int // -1 for infinite
+	BotID              string
+	Secret             string
+	WsURL              string // default: wss://openws.work.weixin.qq.com
+	HeartbeatInterval  time.Duration
+	ReconnectBaseDelay time.Duration
+	ReconnectMaxDelay  time.Duration
+	// MaxReconnectAttempts caps reconnects after network drops. Zero means
+	// the default, -1: retry until Disconnect. Set a positive number to give
+	// up (reported as "reconnect_failed").
+	MaxReconnectAttempts int
+	MaxAuthFailures      int // auth rejections; zero means the default (5), -1 for infinite
 	ReplyAckTimeout      time.Duration
 	Logger               *log.Logger // nil for silent
 
@@ -161,28 +164,39 @@ func (c *Client) connectOnce(ctx context.Context) error {
 	}
 
 	c.mu.Lock()
+	// Disconnect may have run while we dialed (a reconnect in flight when
+	// WecomBot.Connect replaces the client): don't install a socket on a
+	// closed client. Checked under the lock Disconnect's teardown takes, so
+	// a socket installed here is one that teardown will close.
+	if c.manualClose || (c.lifecycleCtx != nil && c.lifecycleCtx.Err() != nil) {
+		c.mu.Unlock()
+		conn.Close()
+		return errors.New("wecom: client closed")
+	}
 	c.conn = conn
 	c.connected = true
 	loopCtx, cancel := context.WithCancel(context.Background())
 	c.cancel = cancel
-	c.done = make(chan struct{})
+	done := make(chan struct{})
+	c.done = done
 	c.mu.Unlock()
 
 	// Clear any read deadline set during auth, and enable WS-level ping handling.
 	// Without this, the deadline from readFrameTimeout persists and kills readLoop.
-	c.conn.SetReadDeadline(time.Time{})
-	c.conn.SetPongHandler(func(appData string) error {
+	conn.SetReadDeadline(time.Time{})
+	conn.SetPongHandler(func(appData string) error {
 		return nil
 	})
 
 	// Authenticate (writeFrame acquires c.mu internally)
-	if err := c.authenticate(loopCtx); err != nil {
+	if err := c.authenticate(loopCtx, conn); err != nil {
 		c.teardownConn()
 		return err
 	}
 
-	// Start background goroutines
-	go c.readLoop(loopCtx)
+	// Start background goroutines. They get this connection's socket and
+	// done channel, not the client fields a reconnect replaces.
+	go c.readLoop(loopCtx, conn, done)
 	go c.heartbeatLoop(loopCtx)
 
 	return nil
@@ -297,7 +311,7 @@ func (c *Client) SendRaw(ctx context.Context, frame *WsFrame) (*WsFrame, error) 
 // Internal: authentication
 // ---------------------------------------------------------------------------
 
-func (c *Client) authenticate(ctx context.Context) error {
+func (c *Client) authenticate(ctx context.Context, conn *websocket.Conn) error {
 	body := map[string]interface{}{
 		"bot_id": c.cfg.BotID,
 		"secret": c.cfg.Secret,
@@ -317,7 +331,7 @@ func (c *Client) authenticate(ctx context.Context) error {
 	}
 
 	// Wait for auth response
-	ack, err := c.readFrameTimeout(ctx, c.cfg.ReplyAckTimeout)
+	ack, err := c.readFrameTimeout(ctx, conn, c.cfg.ReplyAckTimeout)
 	if err != nil {
 		return fmt.Errorf("read auth response: %w", err)
 	}
@@ -333,8 +347,8 @@ func (c *Client) authenticate(ctx context.Context) error {
 // Internal: read loop
 // ---------------------------------------------------------------------------
 
-func (c *Client) readLoop(ctx context.Context) {
-	defer close(c.done)
+func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, done chan struct{}) {
+	defer close(done)
 
 	for {
 		select {
@@ -343,7 +357,7 @@ func (c *Client) readLoop(ctx context.Context) {
 		default:
 		}
 
-		_, raw, err := c.conn.ReadMessage()
+		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			c.handleReadError(ctx, err)
 			return
@@ -536,6 +550,9 @@ func (c *Client) reconnectLoop(cause error) {
 		var attempt, maxAttempts int
 		if authFailure {
 			c.authFailureAttempts++
+			// A rejected login is not a network outage: network backoff
+			// starts again from the base after it. The auth budget is kept.
+			c.reconnectAttempts = 0
 			attempt, maxAttempts = c.authFailureAttempts, c.cfg.MaxAuthFailures
 		} else {
 			c.reconnectAttempts++
@@ -715,19 +732,15 @@ func (c *Client) writeFrame(frame *WsFrame) error {
 	return c.conn.WriteMessage(websocket.TextMessage, data)
 }
 
-func (c *Client) readFrameTimeout(ctx context.Context, timeout time.Duration) (*WsFrame, error) {
-	if c.conn == nil {
-		return nil, fmt.Errorf("connection is nil")
-	}
-
+func (c *Client) readFrameTimeout(ctx context.Context, conn *websocket.Conn, timeout time.Duration) (*WsFrame, error) {
 	deadline := time.Now().Add(timeout)
 	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
 		deadline = dl
 	}
-	c.conn.SetReadDeadline(deadline)
-	defer c.conn.SetReadDeadline(time.Time{}) // reset after use
+	conn.SetReadDeadline(deadline)
+	defer conn.SetReadDeadline(time.Time{}) // reset after use
 
-	_, raw, err := c.conn.ReadMessage()
+	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		return nil, err
 	}
