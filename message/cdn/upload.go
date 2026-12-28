@@ -97,7 +97,7 @@ func uploadToCdn(ctx context.Context, uploadURL string, ciphertext []byte) (stri
 
 	req.Header.Set("Content-Type", "application/octet-stream")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := api.HTTPClient().Do(req)
 	if err != nil {
 		return "", fmt.Errorf("HTTP request: %w", err)
 	}

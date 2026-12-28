@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -33,21 +34,66 @@ const (
 
 // Client is the WeChat API client.
 type Client struct {
-	baseURL    string
-	httpClient *http.Client
-	botToken   string
-	botAgent   string
+	baseURL  string
+	botToken string
+	botAgent string
+
+	mu sync.RWMutex
+	// transport carries every request; nil means the SDK's shared
+	// transport (see NewTransport, SetDefaultTransport).
+	transport http.RoundTripper
 }
 
-// NewClient creates a new WeChat API client.
+// NewClient creates a new WeChat API client on the SDK's shared transport.
 func NewClient(baseURL, botToken string) *Client {
 	return &Client{
-		baseURL: baseURL,
-		httpClient: &http.Client{
-			Timeout: DefaultAPITimeout,
-		},
+		baseURL:  baseURL,
 		botToken: botToken,
 	}
+}
+
+// SetTransport gives the client its own transport (nil returns it to the
+// shared one). The long-poll, API calls and QR requests all use it.
+func (c *Client) SetTransport(rt http.RoundTripper) {
+	c.mu.Lock()
+	c.transport = rt
+	c.mu.Unlock()
+}
+
+// Transport returns the transport the client sends through.
+func (c *Client) Transport() http.RoundTripper {
+	c.mu.RLock()
+	rt := c.transport
+	c.mu.RUnlock()
+	if rt == nil {
+		return defaultTransport()
+	}
+	return rt
+}
+
+// CloseIdleConnections closes the idle keep-alive connections of the
+// client's transport, so the next request dials afresh. The client does this
+// on its own after a transport error; call it after a known network change.
+func (c *Client) CloseIdleConnections() { closeIdle(c.Transport()) }
+
+// httpClient returns an http.Client on the client's transport with the given
+// overall timeout (zero: none, rely on the request context).
+func (c *Client) httpClient(timeout time.Duration) *http.Client {
+	return &http.Client{Transport: c.Transport(), Timeout: timeout}
+}
+
+// transportFailed reacts to a request that failed on the connection (reset,
+// EOF, dial or TLS error): the other idle connections to the server most
+// likely went over the same broken path (a network change, a middlebox that
+// dropped its state), and net/http does not retry a POST that fails on a
+// reused one. Close them so the next request, often a reply, dials afresh.
+// A request whose context ended (a long-poll reaching its deadline, a
+// caller's cancel) is not a broken path.
+func (c *Client) transportFailed(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	c.CloseIdleConnections()
 }
 
 // buildHeaders creates the required headers for WeChat API.
@@ -97,7 +143,7 @@ func buildClientVersion(version string) uint32 {
 
 // doRequest performs an HTTP POST request.
 func (c *Client) doRequest(ctx context.Context, endpoint string, reqBody, respBody interface{}) error {
-	return c.doRequestWithClient(ctx, endpoint, c.httpClient, reqBody, respBody)
+	return c.doRequestWithClient(ctx, endpoint, c.httpClient(DefaultAPITimeout), reqBody, respBody)
 }
 
 // doRequestWithTimeout performs an HTTP POST request with a custom timeout.
@@ -106,7 +152,7 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, endpoint string, time
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	client := &http.Client{Timeout: timeout}
+	client := c.httpClient(timeout)
 
 	err := c.doRequestWithClient(ctx, endpoint, client, reqBody, respBody)
 	if err != nil && ctx.Err() == context.DeadlineExceeded {
@@ -142,12 +188,14 @@ func (c *Client) doRequestWithClient(ctx context.Context, endpoint string, clien
 			fmt.Printf("[weixin] %s network error: type=%s description=%s code=%s\n",
 				endpoint, fe.Type, fe.Description, fe.Code)
 		}
+		c.transportFailed(ctx)
 		return fmt.Errorf("send request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respData, err := io.ReadAll(resp.Body)
 	if err != nil {
+		c.transportFailed(ctx)
 		return fmt.Errorf("read response: %w", err)
 	}
 

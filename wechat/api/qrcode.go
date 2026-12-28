@@ -65,7 +65,7 @@ func (c *Client) GetBotQRCodeWithOptions(ctx context.Context, botType string, op
 		req.Header.Set(k, v)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.httpClient(DefaultAPITimeout).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("send request: %w", err)
 	}
@@ -129,7 +129,7 @@ func (c *Client) GetQRStatusWithVerifyCode(ctx context.Context, qrcode, verifyCo
 		return &QRStatusResponse{Status: QRStatusWait}, nil
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.httpClient(0).Do(req)
 	if err != nil {
 		return wait(err)
 	}
