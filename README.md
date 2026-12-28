@@ -175,6 +175,23 @@ message/        - Message conversion and processing
 storage/        - File system persistence
 ```
 
+## HTTP transport
+
+Every iLink call (the getupdates long-poll, sends, QR login) and the CDN
+helpers share one SDK-owned `http.Transport` from `api.NewTransport`, not
+`http.DefaultTransport`. Idle keep-alive connections are reclaimed after 30s,
+because NATs and middleboxes often forget idle flows without telling either
+end. TCP keep-alive probes run every 15s, and dial and TLS each time out after
+10s. When a request fails on the connection (reset, EOF, dial error), the client
+closes its idle connections, so the next request, often a reply, dials afresh
+instead of failing on another dead one.
+
+- `client.SetTransport(rt)` gives one client its own transport;
+  `api.SetDefaultTransport(rt)` replaces the shared one.
+- `client.CloseIdleConnections()` / `api.CloseIdleConnections()` drop idle
+  connections after a known network change.
+- A bot reaches its client through `bot.Account().Client()`.
+
 ## Adapter Interfaces
 
 The SDK provides six core adapters for bot operations:

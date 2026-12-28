@@ -40,7 +40,7 @@ func DownloadRemoteMediaToTemp(ctx context.Context, url, destDir string) (string
 		return "", fmt.Errorf("create request: %w", err)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := api.HTTPClient().Do(req)
 	if err != nil {
 		return "", fmt.Errorf("download: %w", err)
 	}
